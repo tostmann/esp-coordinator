@@ -1878,7 +1878,8 @@ struct zb_apsde_data_resp_t {
     uint8_t dst_addr_mode;  // 0x12
     // 0x13: a full zb_ret_t, not a byte. Measured 2026-11-07 on the C6 (raw confirm
     // bytes of a secured 74-byte unicast): 57 fb ff ff = -1193 =
-    // ERROR_CODE(ERROR_CATEGORY_APS, ZB_APS_STATUS_ASDU_TOO_LONG), see zb_errors.h.
+    // ERROR_CODE(ERROR_CATEGORY_APS, 0xA9), see zb_errors.h; zboss_api_aps.h names
+    // 0xA9 ZB_APS_STATUS_NO_SHORT_ADDRESS (ASDU_TOO_LONG is 0xA0).
     zb_ret_t status;        // 0x13
     uint8_t _unknown2[0x19-0x17];
 } __attribute__((packed));
@@ -1933,9 +1934,10 @@ struct zb_ncp::cmd_handle<APSDE_DATA_REQ> : request_cmd_resolver<APSDE_DATA_REQ,
     // failures as category + code (ZBOSS NCP Serial Protocol 3.4.4.1 and 3.5.4.1,
     // e.g. APS NO_ACK, APS ASDU_TOO_LONG); its categories GENERIC 0, MAC 2, NWK 3,
     // APS 4, ZDO 5, CBKE 6 are ZBOSS's ERROR_CATEGORY_* numbers. Up to v1.5.80 the
-    // int was cut to its low byte and sent as GENERIC: ASDU_TOO_LONG arrived as
-    // 0/0x57, APS NO_ACK as 0/0x59. Values outside these categories (SYSTEM,
-    // NVRAM, ...) and positive values keep the old encoding.
+    // int was cut to its low byte and sent as GENERIC: APS 0xA9 (NO_SHORT_ADDRESS,
+    // the answer to a secured 74-byte unicast) arrived as 0/0x57, APS NO_ACK as
+    // 0/0x59. Values outside these categories (SYSTEM, NVRAM, ...) and positive
+    // values keep the old encoding.
     static void report_ret_failed(const zb_ncp::cmd_t& src_cmd, zb_ret_t ret) {
         uint8_t category = STATUS_CATEGORY_GENERIC;
         uint8_t code = static_cast<uint8_t>(ret);
