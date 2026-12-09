@@ -6,6 +6,7 @@ Ethernet, WireGuard), OTA, logging and the native API. Zigbee2MQTT
 (``adapter: zboss``) connects to the NCP over TCP.
 """
 
+import logging
 from pathlib import Path
 
 from esphome import pins
@@ -25,8 +26,11 @@ from esphome.components.esp32 import (
 import esphome.config_validation as cv
 from esphome.const import (
     CONF_AP,
+    CONF_BOARD,
     CONF_CHANNEL,
     CONF_ID,
+    CONF_MODE,
+    CONF_OUTPUT,
     CONF_PORT,
     CONF_RX_PIN,
     CONF_TX_PIN,
@@ -38,6 +42,8 @@ from esphome.const import (
 )
 from esphome.core import CORE, CoroPriority, coroutine_with_priority
 import esphome.final_validate as fv
+
+_LOGGER = logging.getLogger(__name__)
 
 # No hard dependency on "network": with 'uart:' the host link is the UART and
 # the device may run without WiFi or Ethernet (_final_validate checks it).
@@ -57,6 +63,9 @@ CONF_HOST_CONNECTED = "host_connected"
 CONF_NETWORK_LOST = "network_lost"
 CONF_SAFE_MODE = "safe_mode"
 CONF_FIRMWARE_VERSION = "firmware_version"
+# ESPHome's board ids for the Seeed XIAO ESP32-C6 (components/esp32/boards.py)
+XIAO_C6_BOARDS = ("seeed_xiao_esp32c6",)
+XIAO_RF_SWITCH_GPIO = 3
 
 zboss_ncp_ns = cg.esphome_ns.namespace("zboss_ncp")
 ZbossNcpComponent = zboss_ncp_ns.class_(
@@ -171,9 +180,56 @@ def _check_uart1(config, full):
         )
 
 
+def _drives_gpio(number):
+    """True if the configuration uses this GPIO of the chip as an output.
+    Reads ESPHome's own record of the pins in use (the one behind its pin
+    reuse check): it also holds pins given as plain numbers, and keeps the
+    pins of I/O expanders apart from the chip's GPIOs."""
+    used = getattr(pins.PIN_SCHEMA_REGISTRY, "pins_used", None)
+    if not isinstance(used, dict):
+        return False
+    for key, uses in used.items():
+        # key = (schema key, provider, pin number); the chip's own pins use
+        # the target platform as schema key
+        if not (isinstance(key, tuple) and len(key) == 3):
+            continue
+        if key[0] != CORE.target_platform or key[2] != number:
+            continue
+        for use in uses:
+            pin = use[-1] if isinstance(use, tuple) and use else None
+            mode = pin.get(CONF_MODE) if isinstance(pin, dict) else None
+            if isinstance(mode, dict) and mode.get(CONF_OUTPUT):
+                return True
+    return False
+
+
+def _check_xiao_antenna(config, full):
+    """Without antenna: or external_antenna: GPIO3/GPIO14 stay untouched,
+    because another board may use them. On a XIAO ESP32-C6 that leaves the RF
+    switch without power (issue #24); the board id is the only hint ESPHome
+    gives, so this warns instead of failing."""
+    board = (full.get("esp32") or {}).get(CONF_BOARD)
+    if board not in XIAO_C6_BOARDS:
+        return
+    if CONF_ANTENNA in config or config[CONF_EXTERNAL_ANTENNA]:
+        return
+    if _drives_gpio(XIAO_RF_SWITCH_GPIO):
+        return  # the YAML drives GPIO3 itself
+    _LOGGER.warning(
+        "zboss_ncp: board '%s' is a Seeed XIAO ESP32-C6, but neither 'antenna:' "
+        "nor 'external_antenna:' is set, so this component leaves GPIO3 alone. "
+        "Unless something else drives GPIO3 low, the RF switch has no power and "
+        "Zigbee and WiFi are much weaker (issue #24). Add 'antenna:' (both of "
+        "its settings power the switch), or 'external_antenna: true' for a U.FL "
+        "antenna.",
+        board,
+    )
+
+
 def _final_validate(config):
     full = fv.full_config.get()
     _check_uart1(config, full)
+    _check_xiao_antenna(config, full)
     if "network" not in full and CONF_UART not in config:
         raise cv.Invalid(
             "zboss_ncp: no host link. Add a network (wifi: or ethernet:) for the "
