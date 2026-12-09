@@ -234,6 +234,9 @@ static void select_external_antenna(void)
     // INPUT_OUTPUT (not plain OUTPUT) so the level can be read back for the
     // debug log below — push-pull drive is identical.
     io.mode = GPIO_MODE_INPUT_OUTPUT;
+    // R21 needs about 0.33 mA; the weakest drive is enough (as in
+    // rf_switch_default below).
+    gpio_set_drive_capability(GPIO_NUM_3, GPIO_DRIVE_CAP_0);
     gpio_config(&io);
     gpio_set_level(GPIO_NUM_3, 0);   // power the RF switch
     vTaskDelay(pdMS_TO_TICKS(100));
