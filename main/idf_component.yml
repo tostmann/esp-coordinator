@@ -1,9 +1,10 @@
 ## IDF Component Manager Manifest File
 dependencies:
   ## Pinned: several fixes rely on the behaviour of exactly these library
-  ## builds. Move to a newer 1.6.x only after a regression run on hardware.
-  espressif/esp-zigbee-lib: "==1.6.8"
-  espressif/esp-zboss-lib: "==1.6.4"
+  ## builds. 1.6.9 passed the regression run on ESP32-C6 hardware; move to a
+  ## newer 1.6.x only after the same run.
+  espressif/esp-zigbee-lib: "==1.6.9"
+  espressif/esp-zboss-lib: "==1.6.9"
   
   ## Required IDF version
   idf:
