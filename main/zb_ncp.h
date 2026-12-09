@@ -45,6 +45,10 @@ private:
 
 	uint32_t m_channels_mask;
 	static void continue_zboss(uint8_t );
+	// NWK frame counter across a raw restore (RESTORE_NETWORK 0x009A): arm()
+	// before the post-restore reboot, apply() on the next boot (zb_ncp.cpp).
+	static void raw_restore_fc_arm();
+	static void raw_restore_fc_apply();
 	static void set_channel_mask(uint32_t mask);
 	static void ncp_zb_task(void* arg);
 

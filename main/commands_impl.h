@@ -2732,6 +2732,9 @@ struct zb_ncp::cmd_handle<RESTORE_NETWORK> : immediate_cmd_process<RESTORE_NETWO
                 restore_free_buf();
             }
             ESP_LOGI(TAG, "RESTORE_NETWORK: complete, rebooting in 1s");
+            // The image carries the frame counter of the moment it was
+            // dumped; keep the running one for the next boot (zb_ncp.cpp).
+            zb_ncp::raw_restore_fc_arm();
             restore_schedule_reboot();
         }
 

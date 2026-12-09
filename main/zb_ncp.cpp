@@ -8,7 +8,9 @@
 #include "backup_structured.h"
 #include "nwk/esp_zigbee_nwk.h"
 #include "esp_zigbee_secur.h"
+#include "esp_attr.h"
 #include <nvs.h>
+#include <stdint.h>
 // NOTE: deliberately NOT including esp_zigbee_core.h — referencing any of its
 // symbols (e.g. esp_zb_set_primary_network_channel_set) pulls in
 // esp_zigbee_core.c.obj from libesp_zb_api.zczr.a, which redefines our own
@@ -190,6 +192,89 @@ static void apply_pending_restore() {
     free(buf);
     s_restore_applied = true;
     ESP_LOGI(TAG, "apply_pending_restore: done");
+}
+
+// NWK outgoing frame counter across a raw restore (RESTORE_NETWORK 0x009A).
+//
+// ZBOSS keeps the counter in the ZB_IB_COUNTERS dataset in zb_storage.
+// Whenever the running counter reaches a multiple of 1024 (also at counter 1,
+// or when its pending flag is set) it stores the next multiple of 1024 above
+// it, and a boot loads the stored value as it is
+// (esp-zboss-lib 1.6.9: zb_nwk_secure_frame -> zb_nvram_write_counters_dataset;
+// zboss_start_no_autostart -> zb_zdo_dev_init -> zb_nvram_load ->
+// zb_nvram_read_counters_dataset). A raw image therefore carries the counter of
+// the moment it was dumped. Restored onto a coordinator that kept sending after
+// the dump, the network comes back below what the neighbours last saw from it,
+// and a neighbour that does not rejoin drops every frame from the coordinator
+// until the counter has caught up (bench 2026-12-08: about 9.5 min in one run,
+// more than 8 min in another).
+//
+// arm(): the image is committed and the reboot scheduled; the running counter
+// goes to RTC memory, which survives esp_restart() (nvs and zb_storage were
+// just overwritten). apply(): the first boot afterwards that reaches
+// continue_zboss raises the counter to max(loaded, recorded) + margin and
+// stores it, before the network resumes. The margin covers the frames sent
+// between arm() and the reboot, and some traffic of a coordinator that kept
+// running after the image was dumped, which matters when the image goes onto
+// another or an erased stick (the recorded value then says nothing about that
+// network); zigpy adds the same 10000 when it restores a backup
+// (zigpy/backups.py, counter_increment). For an image of another network the
+// recorded value only raises the counter further, which is harmless.
+// Not covered: a power loss between the restore and the next boot (RTC memory
+// is lost), and the APS outgoing frame counter in the same dataset, for which
+// the libraries offer no setter.
+struct raw_restore_fc_t {
+    uint32_t magic;
+    uint32_t fc;
+    uint32_t check;
+};
+RTC_NOINIT_ATTR static raw_restore_fc_t s_raw_restore_fc;
+static constexpr uint32_t RAW_RESTORE_FC_MAGIC  = 0x52524643u;  // "RRFC"
+static constexpr uint32_t RAW_RESTORE_FC_MARGIN = 10000u;
+
+// App task, under the ZBOSS lock (on_rx_data).
+void zb_ncp::raw_restore_fc_arm() {
+    // Off a network the running counter means nothing; the margin over the
+    // image's own value still applies.
+    const uint32_t fc = zb_zdo_joined() ? esp_zb_nwk_get_frame_counter() : 0;
+    s_raw_restore_fc.fc    = fc;
+    s_raw_restore_fc.check = ~(fc ^ RAW_RESTORE_FC_MAGIC);
+    s_raw_restore_fc.magic = RAW_RESTORE_FC_MAGIC;
+    ESP_LOGI(TAG, "RESTORE_NETWORK: frame counter %lu kept for the next boot", (unsigned long)fc);
+}
+
+// ZBOSS task, from continue_zboss: the NVRAM is loaded, the network not yet
+// resumed. zb_zdo_joined() is still false here for a commissioned
+// coordinator (ZBOSS sets it when the network starts), hence the factory-new
+// test.
+void zb_ncp::raw_restore_fc_apply() {
+    const raw_restore_fc_t r = s_raw_restore_fc;
+    s_raw_restore_fc.magic = 0;  // one-shot; also clears power-on garbage
+    if (r.magic != RAW_RESTORE_FC_MAGIC || r.check != ~(r.fc ^ RAW_RESTORE_FC_MAGIC)) {
+        return;  // no raw restore before this boot
+    }
+    if (zb_bdb_is_factory_new()) {
+        ESP_LOGW(TAG, "raw restore: image holds no network, frame counter left alone");
+        return;
+    }
+    const uint32_t loaded = esp_zb_nwk_get_frame_counter();
+    const uint32_t base   = loaded > r.fc ? loaded : r.fc;
+    // The stored value is the next multiple of 1024 above the counter, which
+    // wraps to 0 in the last block: never raise into it.
+    if (base > UINT32_MAX - RAW_RESTORE_FC_MARGIN - 1024u) {
+        ESP_LOGE(TAG, "raw restore: frame counter %lu near the end, left alone", (unsigned long)base);
+        return;
+    }
+    const uint32_t target = base + RAW_RESTORE_FC_MARGIN;
+    esp_zb_nwk_set_frame_counter(target);
+    // Store it now; ZBOSS itself would store it only at the next multiple of
+    // 1024 or when its pending flag is set.
+    const zb_ret_t ret = zb_nvram_write_dataset(ZB_IB_COUNTERS);
+    if (ret != RET_OK) {
+        ESP_LOGE(TAG, "raw restore: ZB_IB_COUNTERS write failed (%ld)", (long)ret);
+    }
+    ESP_LOGI(TAG, "raw restore: frame counter %lu -> %lu (before the restore %lu)",
+             (unsigned long)loaded, (unsigned long)target, (unsigned long)r.fc);
 }
 
 zb_ncp::zb_ncp() {
@@ -565,6 +650,10 @@ void zb_ncp::continue_zboss(uint8_t arg) {
     // this boot is past the early-init hang class. Clear the failure
     // breadcrumb and cancel the boot deadline.
     boot_guard::mark_zboss_alive();
+
+    // After a raw restore: lift the frame counter before hosts get the
+    // boot-ready frame and before the network resumes below.
+    raw_restore_fc_apply();
 
     // Cold-boot race fix (andryblack/esp-coordinator#5 + regression in #19).
     // The synthetic NCP_RESET response (cmd=0x0002, type=RESPONSE, tsn=0xFF,
