@@ -38,8 +38,8 @@ static constexpr uint32_t RADIO_READY_TIMEOUT_MS = 5000;
 // External antenna chosen but no WiFi connection within this time: back to
 // the on-board antenna (an empty U.FL connector would cut off OTA and API).
 static constexpr uint32_t ANTENNA_FALLBACK_MS = 120000;
-// XIAO ESP32-C6 RF switch (not on the header): GPIO3 low enables the switch
-// control, GPIO14 selects the antenna (high = U.FL). See main/main.cpp.
+// XIAO ESP32-C6 RF switch (not on the header): GPIO3 low powers the switch,
+// GPIO14 selects the antenna (high = U.FL). See main/main.cpp.
 static constexpr gpio_num_t ANT_ENABLE_PIN = GPIO_NUM_3;
 static constexpr gpio_num_t ANT_SELECT_PIN = GPIO_NUM_14;
 
@@ -110,8 +110,9 @@ void ZbossNcpComponent::setup() {
     this->version_sensor_->publish_state(zboss_ncp_version());
 
   if (this->antenna_select_ != nullptr) {
-    // Until here GPIO3/14 are in their reset state (inputs, the XIAO's
-    // pulldown selects the on-board antenna); the saved choice applies now.
+    // Until here GPIO3/14 are in their reset state (inputs: the switch has
+    // no power, the XIAO's pulldown selects the on-board antenna); the saved
+    // choice applies now.
     this->antenna_pref_ = global_preferences->make_preference<uint8_t>(fnv1_hash("zboss_ncp_antenna"));
     uint8_t saved = 0;
     this->antenna_pref_.load(&saved);
@@ -121,21 +122,27 @@ void ZbossNcpComponent::setup() {
 
 void ZbossNcpComponent::apply_antenna_(bool external) {
   gpio_config_t io{};
-  io.pin_bit_mask = (1ULL << ANT_ENABLE_PIN) | (1ULL << ANT_SELECT_PIN);
   io.pull_up_en = GPIO_PULLUP_DISABLE;
   io.pull_down_en = GPIO_PULLDOWN_DISABLE;
   if (!external) {
-    // As the firmware's default: inputs, the board's pulldown on GPIO14
-    // selects the on-board antenna.
+    // GPIO14 as an input: the board's pulldown selects the on-board antenna.
+    // GPIO3 low powers the switch; without power the radio is much weaker
+    // (issue #24).
     this->cancel_timeout("antenna");
+    io.pin_bit_mask = 1ULL << ANT_SELECT_PIN;
     io.mode = GPIO_MODE_INPUT;
+    gpio_config(&io);
+    gpio_set_level(ANT_ENABLE_PIN, 0);
+    io.pin_bit_mask = 1ULL << ANT_ENABLE_PIN;
+    io.mode = GPIO_MODE_OUTPUT;
     gpio_config(&io);
     return;
   }
+  io.pin_bit_mask = (1ULL << ANT_ENABLE_PIN) | (1ULL << ANT_SELECT_PIN);
   io.mode = GPIO_MODE_OUTPUT;
   gpio_set_level(ANT_SELECT_PIN, 0);
   gpio_config(&io);
-  gpio_set_level(ANT_ENABLE_PIN, 0);  // enable the switch control
+  gpio_set_level(ANT_ENABLE_PIN, 0);  // power the switch
   // Seeed's sequence: 100 ms settle, then select the U.FL antenna.
   this->set_timeout("antenna", 100, []() { gpio_set_level(ANT_SELECT_PIN, 1); });
 }

@@ -98,12 +98,14 @@ CONFIG_SCHEMA = cv.All(
             # Extra NCP host link on UART1, next to TCP (e.g. a Pi header).
             # The firmware takes UART1 itself, outside ESPHome's uart: buses.
             cv.Optional(CONF_UART): UART_SCHEMA,
-            # Seeed XIAO ESP32-C6: external U.FL antenna (GPIO3/GPIO14, which
-            # are untouched unless this or antenna: is set).
+            # Seeed XIAO ESP32-C6: external U.FL antenna. GPIO3/GPIO14 are
+            # untouched unless this or antenna: is set; on a XIAO set one of
+            # them, without them its RF switch has no power (issue #24).
             cv.Optional(CONF_EXTERNAL_ANTENNA, default=False): cv.boolean,
-            # Same switch, changeable at runtime and saved (Seeed XIAO only).
-            # With WiFi it falls back to the on-board antenna when there is
-            # no connection within 2 minutes on the external one.
+            # Same switch, changeable at runtime and saved (Seeed XIAO only);
+            # both choices power the switch. With WiFi it falls back to the
+            # on-board antenna when there is no connection within 2 minutes
+            # on the external one.
             cv.Optional(CONF_ANTENNA): select.select_schema(
                 AntennaSelect,
                 icon="mdi:antenna",

@@ -109,14 +109,34 @@ menu "Zigbee Network Co-processor"
         default n
         help
             The XIAO ESP32-C6 routes RF through a switch controlled by two
-            dedicated GPIOs (not on the pin header): GPIO3 enables the switch
-            control (active low), GPIO14 selects the antenna (low = internal
+            dedicated GPIOs (not on the pin header): GPIO3 powers the switch
+            (active low), GPIO14 selects the antenna (low = internal
             ceramic, default; high = external U.FL). With this option the
             firmware drives GPIO3 low and GPIO14 high at boot, selecting the
             external antenna. Leave disabled on any other board — it would
             drive two header GPIOs to fixed levels. Source: Seeed wiki
             "XIAO ESP32C6 Getting Started" + arduino-esp32
             variants/XIAO_ESP32C6/pins_arduino.h (WIFI_ENABLE/WIFI_ANT_CONFIG).
+
+    config NCP_XIAO_RF_SWITCH_DETECT
+        bool "Seeed XIAO ESP32-C6: detect and power the on-board RF switch"
+        depends on IDF_TARGET_ESP32C6 && !NCP_XIAO_EXT_ANTENNA && !NCP_ESPHOME
+        default y
+        help
+            On the XIAO ESP32-C6 all RF (802.15.4 and Wi-Fi) passes an RF
+            switch that is only powered while GPIO3 is low (the board pulls
+            GPIO3 up with 10K); unpowered, the radio still works but much
+            weaker (issue #24). GPIO14 selects the antenna and is pulled down
+            with 5.1K (on-board antenna).
+
+            With this option the firmware looks for both board resistors at
+            boot: GPIO3 must read high with the internal pull-down and GPIO14
+            must read low with the internal pull-up. Only then is GPIO3
+            driven low, with the weakest drive strength, and released again
+            if it does not read back low; GPIO14 stays an input, so the
+            on-board antenna stays selected. On a board that does not show
+            both levels, both pins are left as plain inputs. The check is
+            skipped when an NCP UART pin is GPIO3 or GPIO14.
 
     config NCP_TCP_PORT
         int "NCP TCP server port (wifi-coex Mode B)"

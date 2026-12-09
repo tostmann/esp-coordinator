@@ -99,6 +99,10 @@ zboss_ncp:
     name: Zigbee network lost
   safe_mode:
     name: NCP safe mode
+  # Seeed XIAO ESP32-C6: uncomment, otherwise its RF switch has no power
+  # (README, "Pins").
+  # antenna:
+  #   name: Antenna
 
 sensor:
   - platform: wireguard

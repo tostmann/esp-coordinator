@@ -88,9 +88,12 @@ combination has only been tested as described under Tested.
 
 Pins: the firmware leaves GPIO3/GPIO14 (the XIAO's RF switch) alone unless
 `antenna:` or `external_antenna:` is set; ESPHome's pin checks do not know
-about them, so do not use them elsewhere then. With `uart:` the firmware takes
-UART1 itself; ESPHome's own `uart:` buses can then only use UART0 (the
-component refuses a configuration that would hand out UART1 twice).
+about them, so do not use them elsewhere then. On a Seeed XIAO ESP32-C6 set
+one of the two: GPIO3 powers the switch, and without power Zigbee and WiFi
+are much weaker (issue #24). Both choices of `antenna:` power it. With `uart:`
+the firmware takes UART1 itself; ESPHome's own `uart:` buses can then only use
+UART0 (the component refuses a configuration that would hand out UART1
+twice).
 
 Without a network: with `uart:` the device may run without `wifi:` and
 `ethernet:` (and so without `api:` and `ota:`), as a coordinator behind a

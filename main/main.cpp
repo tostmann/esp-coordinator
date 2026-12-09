@@ -10,6 +10,7 @@
 #include "boot_guard.h"
 #include "sdkconfig.h"
 #include "driver/gpio.h"
+#include "esp_rom_sys.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "nvs_flash.h"
@@ -212,16 +213,17 @@ void cancel()
 }  // namespace boot_guard
 
 // The XIAO RF-antenna-switch handling below is ESP32-C6-only. Both branches
-// drive GPIO3 and GPIO14, and on the ESP32-C5 GPIO14 is USB_D+ — reconfiguring
-// it as a GPIO disables the USB-Serial/JTAG controller that carries the NCP
-// link (and the flash path). On the C5 these pins are therefore left untouched
-// in their reset state, so USB stays alive.
+// reconfigure GPIO3 and GPIO14, and on the ESP32-C5 GPIO14 is USB_D+ —
+// reconfiguring it as a GPIO disables the USB-Serial/JTAG controller that
+// carries the NCP link (and the flash path). On the C5 these pins are
+// therefore left untouched in their reset state, so USB stays alive.
 #if CONFIG_IDF_TARGET_ESP32C6
 #if CONFIG_NCP_XIAO_EXT_ANTENNA
 // Seeed XIAO ESP32-C6 RF antenna switch (pins NOT on the module header):
-// GPIO3 low enables the switch control, GPIO14 selects the antenna
-// (low = internal ceramic, high = external U.FL). Sequence and the 100 ms
-// settle delay follow Seeed's reference code (wiki "XIAO ESP32C6 Getting
+// GPIO3 low powers the switch (it drives the gate of a P-MOSFET in the
+// switch supply), GPIO14 selects the antenna (low = internal ceramic,
+// high = external U.FL). Sequence and the 100 ms settle delay follow
+// Seeed's reference code (wiki "XIAO ESP32C6 Getting
 // Started"; pin names WIFI_ENABLE/WIFI_ANT_CONFIG in arduino-esp32
 // variants/XIAO_ESP32C6/pins_arduino.h). Runs before the ZBOSS stack starts,
 // so the radio only ever transmits on the selected antenna.
@@ -233,27 +235,95 @@ static void select_external_antenna(void)
     // debug log below — push-pull drive is identical.
     io.mode = GPIO_MODE_INPUT_OUTPUT;
     gpio_config(&io);
-    gpio_set_level(GPIO_NUM_3, 0);   // enable RF switch control
+    gpio_set_level(GPIO_NUM_3, 0);   // power the RF switch
     vTaskDelay(pdMS_TO_TICKS(100));
     gpio_set_level(GPIO_NUM_14, 1);  // external antenna
     ESP_LOGI("ANT", "ext antenna selected: GPIO3=%d GPIO14=%d",
              gpio_get_level(GPIO_NUM_3), gpio_get_level(GPIO_NUM_14));
 }
 #elif !CONFIG_NCP_ESPHOME
-// Default build: put the (XIAO) RF-switch control pins into a defined,
-// passive state — inputs, no pulls. On the XIAO the board's 5K1 pulldown on
-// GPIO14 then selects RF1 = the on-board chip antenna (schematic-verified
-// 2026-06-05), and GPIO3 stays high-Z (switch control inactive). On any
-// other board this matches the chip's reset state, i.e. it is electrically
-// a no-op — safe in the one-binary-for-all webflasher image.
-static void rf_switch_default_input(void)
+// Default build (the ESPHome build leaves GPIO3/GPIO14 to the component's
+// antenna options). Seeed XIAO ESP32-C6 (schematic
+// XIAO_ESP32_C6_v1.0_SCH_260114, p. 5): RF from the chip (802.15.4 and
+// Wi-Fi) runs through an FM8625H switch whose supply is gated by a
+// P-MOSFET. GPIO3 drives its gate, pulled up to 3V3 by R21 (10K): high or
+// floating = switch unpowered, low = powered
+// ("RF Switch Power: 0: ON, 1: OFF"). GPIO14 is the antenna select, pulled
+// down by R24 (5.1K): low = RF1 = the on-board chip antenna. With the switch
+// unpowered the radio still works, but much weaker (issue #24; bench
+// 2026-12-09, one XIAO and one peer: the XIAO received the peer at -62 dBm
+// with GPIO3 as an input and at -41 dBm with GPIO3 low, and the peer's LQI
+// for the XIAO rose from 66-71 to 153).
+//
+// This one image runs on every ESP32-C6 board, so GPIO3 is driven only when
+// both board resistors show: read with the internal pull-down GPIO3 must stay
+// high (10K against the ~45K pull), read with the internal pull-up GPIO14 must
+// stay low (5.1K against ~45K). A floating pin follows the internal pull and
+// fails the check. If the internal pull-down is much stronger than typical,
+// the check fails on a XIAO too and the switch stays unpowered, as before. On
+// a board that does not show both levels, both pins are left as high-impedance
+// inputs without pulls, as after reset. GPIO3 is driven with the weakest drive
+// strength and released again if it does not read back low, so a false match
+// does not fight a stronger driver on that pin. GPIO14 is never driven, so
+// R24 keeps the on-board antenna selected.
+#if CONFIG_NCP_XIAO_RF_SWITCH_DETECT &&                                     \
+    !(CONFIG_NCP_UART_TRANSPORT &&                                          \
+      (CONFIG_NCP_UART_TX_GPIO == 3 || CONFIG_NCP_UART_TX_GPIO == 14 ||     \
+       CONFIG_NCP_UART_RX_GPIO == 3 || CONFIG_NCP_UART_RX_GPIO == 14))
+#define XIAO_RF_SWITCH_DETECT 1
+#else
+#define XIAO_RF_SWITCH_DETECT 0  // option off, or an NCP UART pin is GPIO3/GPIO14
+#endif
+
+static void rf_switch_default(void)
 {
     gpio_config_t io = {};
-    io.pin_bit_mask = (1ULL << GPIO_NUM_3) | (1ULL << GPIO_NUM_14);
     io.mode = GPIO_MODE_INPUT;
     io.pull_up_en = GPIO_PULLUP_DISABLE;
     io.pull_down_en = GPIO_PULLDOWN_DISABLE;
+#if XIAO_RF_SWITCH_DETECT
+    io.pin_bit_mask = 1ULL << GPIO_NUM_3;
+    io.pull_down_en = GPIO_PULLDOWN_ENABLE;
     gpio_config(&io);
+    io.pin_bit_mask = 1ULL << GPIO_NUM_14;
+    io.pull_down_en = GPIO_PULLDOWN_DISABLE;
+    io.pull_up_en = GPIO_PULLUP_ENABLE;
+    gpio_config(&io);
+    io.pull_up_en = GPIO_PULLUP_DISABLE;
+    esp_rom_delay_us(1000);
+    int hits = 0;
+    for (int i = 0; i < 4; ++i) {
+        if (gpio_get_level(GPIO_NUM_3) == 1 && gpio_get_level(GPIO_NUM_14) == 0) {
+            ++hits;
+        }
+        esp_rom_delay_us(100);
+    }
+    bool xiao = (hits == 4);
+#endif
+    io.pin_bit_mask = (1ULL << GPIO_NUM_3) | (1ULL << GPIO_NUM_14);
+    gpio_config(&io);  // both plain inputs, no pulls
+#if XIAO_RF_SWITCH_DETECT
+    if (xiao) {
+        // Output latch low before the output is enabled: no high glitch.
+        gpio_set_level(GPIO_NUM_3, 0);
+        // R21 needs about 0.33 mA; the weakest drive limits a false match.
+        gpio_set_drive_capability(GPIO_NUM_3, GPIO_DRIVE_CAP_0);
+        io.pin_bit_mask = 1ULL << GPIO_NUM_3;
+        // INPUT_OUTPUT so the pad level can be read back
+        io.mode = GPIO_MODE_INPUT_OUTPUT;
+        gpio_config(&io);  // power the RF switch
+        esp_rom_delay_us(100);
+        if (gpio_get_level(GPIO_NUM_3) != 0) {
+            // Something stronger than R21 holds GPIO3 high: not a XIAO.
+            io.mode = GPIO_MODE_INPUT;
+            gpio_config(&io);
+            xiao = false;
+        }
+    }
+    ESP_LOGI("ANT", "XIAO RF switch %s (%d/4): GPIO3=%d GPIO14=%d",
+             xiao ? "found, powered" : "not powered", hits,
+             gpio_get_level(GPIO_NUM_3), gpio_get_level(GPIO_NUM_14));
+#endif
 }
 #endif
 #endif  // CONFIG_IDF_TARGET_ESP32C6
@@ -279,9 +349,9 @@ extern "C" void app_main(void)
 #if CONFIG_NCP_XIAO_EXT_ANTENNA
     select_external_antenna();
 #elif !CONFIG_NCP_ESPHOME
-    // ESPHome build: GPIO3/14 stay untouched unless the config asks for the
-    // antenna (external_antenna: above, or the component's antenna: select).
-    rf_switch_default_input();
+    // Not in the ESPHome build: there GPIO3/14 stay untouched unless the
+    // config asks for the antenna (external_antenna: above, or antenna:).
+    rf_switch_default();
 #endif
 #endif  // CONFIG_IDF_TARGET_ESP32C6
 #if CONFIG_NCP_ESPHOME
