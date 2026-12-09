@@ -124,6 +124,10 @@ void ZbossNcpComponent::apply_antenna_(bool external) {
   gpio_config_t io{};
   io.pull_up_en = GPIO_PULLUP_DISABLE;
   io.pull_down_en = GPIO_PULLDOWN_DISABLE;
+  // Holding GPIO3 low against R21 (10K) takes about 0.33 mA; the weakest
+  // drive is enough and limits the current if GPIO3 is wired differently on
+  // the board (as in main/main.cpp).
+  gpio_set_drive_capability(ANT_ENABLE_PIN, GPIO_DRIVE_CAP_0);
   if (!external) {
     // GPIO14 as an input: the board's pulldown selects the on-board antenna.
     // GPIO3 low powers the switch; without power the radio is much weaker
