@@ -52,6 +52,10 @@ private:
 	// zb_get_* getters. formed_hint=true persists the marker + clears
 	// g_network_lost (a healthy resume un-latches the alarm).
 	static void publish_identity_from_zboss(bool formed_hint);
+	// NWK frame counter across a raw restore (RESTORE_NETWORK 0x009A): arm()
+	// before the post-restore reboot, apply() on the next boot (zb_ncp.cpp).
+	static void raw_restore_fc_arm();
+	static void raw_restore_fc_apply();
 	static void set_channel_mask(uint32_t mask);
 	static void ncp_zb_task(void* arg);
 
