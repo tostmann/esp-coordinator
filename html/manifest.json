@@ -1,6 +1,6 @@
 {
   "name": "ESP-Coordinator",
-  "version": "v1.5.82",
+  "version": "v1.5.83",
   "funding_url": "https://paypal.me/busware",
   "builds": [
     {
